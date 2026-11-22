@@ -15,6 +15,7 @@ except ImportError:
 BASE_DIR = Path(__file__).resolve().parent.parent
 prompt_mod = import_module("01_prompt_and_memory")
 rag_mod = import_module("02_rag_ingestion")
+web_mod = import_module("08_web_research")
 auth_mod = import_module("04_auth_rbac")
 
 mcp = MCPServer("LaggyPersonalMCP")
@@ -102,34 +103,8 @@ def read_skill_details(skill_name: str, auth_token: str = "") -> str:
 @mcp.tool()
 def search_the_web(query: str, auth_token: str) -> str:
     auth_mod.verify_token_and_permissions(auth_token, required_tool="search_the_web")
-    try:
-        try:
-            from ddgs import DDGS
-        except ImportError:
-            from duckduckgo_search import DDGS
-        hits = DDGS().text(query, max_results=6)
-        if hits:
-            return "\n\n---\n\n".join(f"Title: {h.get('title')}\nURL: {h.get('href')}\nSummary: {h.get('body')}" for h in hits)
-    except Exception as e:
-        print(f"  [!] ddgs search unavailable, using HTML fallback: {e}")
-    try:
-        import urllib.request
-        import urllib.parse
-        url ="https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query)
-        req = urllib.request.Request(url, data=None, headers={'User-Agent': 'Mozilla/5.0'})
-        html = urllib.request.urlopen(req, timeout=10).read().decode('utf-8')
-        results = []
-        blocks = re.findall(r'<a class="result__url" href="([^"]+)".*?>(.*?)</a>.*?<a class="result__snippet[^>]*>(.*?)</a>', html, re.DOTALL | re.IGNORECASE)
-        for url, title, snippet in blocks[:4]:
-            clean_title = re.sub(r'<[^>]+>', '', title).strip()
-            clean_snippet = re.sub(r'<[^>]+>', '', snippet).strip()
-            clean_url = urllib.parse.unquote(url.split('uddg=')[-1].split('&')[0]) if 'uddg=' in url else url
-            results.append(f"Title: {clean_title}\nURL: {clean_url}\nSummary: {clean_snippet}")
-        if not results:
-            return "No web results found."
-        return "\n\n---\n\n".join(results)
-    except Exception as e:
-        return f"Web search failed: {e}"
+    evidence, results = web_mod.research(query)
+    return evidence or "No web results found (search may be offline)."
 
 OLLAMA_TOOL_SCHEMAS = [
     {
@@ -290,7 +265,7 @@ def _finalize_answer(answer: str, user_query: str, chat_history, messages: list,
         f"Web search results for \"{search_q}\":\n\n{web}\n\n"
         "Using these results, answer my last question directly and concisely. Cite the source URLs. "
         "Do not ask permission and do not mention tools. If the results don't contain the answer, say what they do show.")})
-    final = ollama.chat(model="qwen2.5:7b", messages=messages, options=prompt_mod.LLM_OPTIONS)
+    final = ollama.chat(model=prompt_mod.CHAT_MODEL, messages=messages, options=prompt_mod.LLM_OPTIONS)
     return final["message"]["content"]
 
 def build_rag_query(user_query: str, chat_history: list = None) -> str:
@@ -308,6 +283,15 @@ def run_agent_turn(user_query: str, session_jwt: str, chat_history: list = None,
     initial_rag_context = retrieved_context
     if initial_rag_context is None:
         initial_rag_context = rag_mod.retrieve_context(build_rag_query(user_query, chat_history), allowed_clearances=allowed_clearances)
+
+    # Code (not the 7B model) decides when to hit the web, so facts are never answered from memory.
+    plan = web_mod.classify_turn(user_query, chat_history)
+    print(f"  [Router] {plan}")
+    if plan["route"] == "web":
+        return web_mod.answer_from_web(user_query, plan["search_query"])
+    if plan["route"] == "chat":
+        initial_rag_context = ""  # don't pollute general chat with unrelated file excerpts
+
     sys_prompt = prompt_mod.load_system_prompt(retrieved_context=initial_rag_context, memory_context=memory_context, active_skill=active_skill)
 
     messages = [{"role": "system", "content": sys_prompt}]
@@ -319,7 +303,7 @@ def run_agent_turn(user_query: str, session_jwt: str, chat_history: list = None,
 
     used_web = False
     for step in range(max_steps):
-        response = ollama.chat(model="qwen2.5:7b", messages=messages, tools=OLLAMA_TOOL_SCHEMAS, options=prompt_mod.LLM_OPTIONS)
+        response = ollama.chat(model=prompt_mod.CHAT_MODEL, messages=messages, tools=OLLAMA_TOOL_SCHEMAS, options=prompt_mod.LLM_OPTIONS)
         msg = response["message"]
         content = msg.get("content") or ""
         tool_calls = msg.get("tool_calls")
@@ -346,5 +330,5 @@ def run_agent_turn(user_query: str, session_jwt: str, chat_history: list = None,
 
             messages.append({"role": "tool", "content": str(tool_output)})
 
-    final_response = ollama.chat(model="qwen2.5:7b", messages=messages, options=prompt_mod.LLM_OPTIONS)
+    final_response = ollama.chat(model=prompt_mod.CHAT_MODEL, messages=messages, options=prompt_mod.LLM_OPTIONS)
     return final_response["message"]["content"]

@@ -1,11 +1,14 @@
 import json
+import os
 import re
+import datetime
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PROFILE_PATH = BASE_DIR / "data" / "profile.json"
 SKILLS_DIR = BASE_DIR / "data" / "skills"
 
+CHAT_MODEL = os.environ.get("LAGGY_MODEL", "qwen2.5:7b")
 LLM_OPTIONS = {"temperature": 0.1, "num_ctx": 8192}
 
 def get_all_skills() -> list:
@@ -59,7 +62,8 @@ def load_system_prompt(retrieved_context: str = "", memory_context: str = "", ac
     file_block = retrieved_context if retrieved_context and "No relevant local files" not in retrieved_context else "None."
     memory_block = memory_context if memory_context else "No relevant previous conversations."
 
-    prompt = f"""You are {profile.get('assistant_name')}, a highly capable AI assistant for {profile.get('owner_name')}.
+    today = datetime.date.today().strftime("%A, %B %d, %Y")
+    prompt = f"""You are {profile.get('assistant_name')}, a highly capable AI assistant for {profile.get('owner_name')}. Today's date is {today}.
 
 CORE OPERATING MODES:
 {prefs}
@@ -71,6 +75,7 @@ CORE OPERATING MODES:
    - If the user says "search the web" / "yes" to a previous question, search for that previous question's topic.
    - Save/export files -> `save_file_to_disk`. Commands/disk checks -> `execute_terminal_command`. Tasks -> `manage_todo_tasks`.
    - Excerpts about the user's files are irrelevant to general-knowledge questions: ignore them there.
+3a. HONESTY: Never agree with a claim just because the user says it. If the user disputes a fact, verify it (web search) before changing your answer, and never invent sources, URLs or dates.
 3b. RESPONSE FORMAT (rendered as Markdown, aim for Claude/Gemini-quality answers): lead with the direct answer in one or two sentences, then structure the rest. Use `##`/`###` headings for multi-part answers, short bullet or numbered lists, **bold** for key terms/values, and Markdown tables for comparisons, schedules or grades. Put code in fenced blocks with a language. Keep simple questions short, with no headings. For web answers end with a `**Sources**` list of real Markdown links like `- [Wikipedia](https://...)`, never bare `[https://...]`. No filler openers ("Certainly!") and no mention of tools or internal steps.
 4. FILE SAVING: If asked to save, write, or export a file, immediately call `save_file_to_disk`. All files go to `local-second-brain/data/output_notes/`.
 5. TERMINAL COMMANDS: If asked to run a command or check the disk, immediately call `execute_terminal_command`.

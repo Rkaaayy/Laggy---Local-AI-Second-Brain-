@@ -22,8 +22,8 @@ CACHE_KEY_PREFIX = "aegis_semantic_cache:"
 SIMILARITY_THRESHOLD = 0.86  
 
 EMBED_MODEL = "nomic-embed-text"
-SMALL_FAST_MODEL = "qwen2.5:7b"
-FRONTIER_LOCAL_MODEL = "qwen2.5:7b"
+SMALL_FAST_MODEL = prompt_mod.CHAT_MODEL
+FRONTIER_LOCAL_MODEL = prompt_mod.CHAT_MODEL
 
 redis_client = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
 
