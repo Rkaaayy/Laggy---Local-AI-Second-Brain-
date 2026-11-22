@@ -127,12 +127,9 @@ def startup_event():
 
     try: router_mod.redis_client.flushall()
     except Exception: pass
-    try: rag_mod.client.delete_collection(rag_mod.COLLECTION_NAME)
-    except Exception: pass
+
 
     rag_mod.init_vector_db()
-    rag_mod.ingest_folder(rag_mod.STANDARD_DIR, clearance_level="standard")
-    rag_mod.ingest_folder(rag_mod.VAULT_DIR, clearance_level="vault")
     watcher_mod.start_background_watcher()
 
 @app.post("/api/auth")
@@ -202,22 +199,30 @@ def chat_stream_endpoint(req: ChatRequest):
                 model_used = "NONE"
                 yield f"data: {json.dumps({'token': full_response})}\n\n"
             else:
-                target_model = router_mod.classify_and_route(req.query) if not is_followup else router_mod.FRONTIER_LOCAL_MODEL
+                route = router_mod.classify_and_route(req.query) if not is_followup else router_mod.ROUTE_AGENT
+                target_model = router_mod.model_for_route(route)
                 source_used = "LIVE_INFERENCE"
                 model_used = target_model
-                
-                if target_model == router_mod.SMALL_FAST_MODEL:
-                    memory_context = router_mod.retrieve_cross_chat_memory(req.query, session_id, user_role)
-                    sys_prompt = prompt_mod.load_system_prompt(memory_context=memory_context, active_skill=req.active_skill)
+
+                # Ground EVERY turn (fast path included) in the uploaded documents.
+                doc_context = rag_mod.retrieve_context(
+                    mcp_mod.build_rag_query(req.query, safe_history),
+                    allowed_clearances=session_info["allowed_clearances"],
+                )
+                used_docs = "No relevant local files" not in doc_context
+                memory_context = router_mod.retrieve_cross_chat_memory(req.query, session_id, user_role)
+
+                if route == router_mod.ROUTE_FAST:
+                    sys_prompt = prompt_mod.load_system_prompt(retrieved_context=doc_context, memory_context=memory_context, active_skill=req.active_skill)
                     for token in router_mod.stream_fast_model(req.query, sys_prompt, chat_history=safe_history):
                         full_response += token
                         yield f"data: {json.dumps({'token': token})}\n\n"
                 else:
-                    memory_context = router_mod.retrieve_cross_chat_memory(req.query, session_id, user_role)
-                    full_response = mcp_mod.run_agent_turn(req.query, session_jwt=req.token, chat_history=safe_history, memory_context=memory_context, active_skill=req.active_skill)
+                    full_response = mcp_mod.run_agent_turn(req.query, session_jwt=req.token, chat_history=safe_history, memory_context=memory_context, active_skill=req.active_skill, retrieved_context=doc_context)
                     yield f"data: {json.dumps({'token': full_response})}\n\n"
-                    
-                if not is_followup and query_vec is not None:
+
+                # Answers derived from personal files must not be served from the cache later.
+                if not is_followup and query_vec is not None and not used_docs:
                     router_mod.store_in_semantic_cache(req.query, query_vec, full_response, user_role)
 
             safe_memory_response = guard_mod.redact_sensitive_output(full_response, user_role=user_role)
@@ -260,12 +265,25 @@ def upload_file(req: UploadRequest):
     
     folder = rag_mod.VAULT_DIR if req.clearance == "vault" else rag_mod.STANDARD_DIR
     folder.mkdir(parents=True, exist_ok=True)
-    file_path = folder / req.filename
-    
+    safe_name = Path(req.filename).name  # no path traversal
+    if Path(safe_name).suffix.lower() not in rag_mod.SUPPORTED_EXTS:
+        raise HTTPException(status_code=400, detail=f"Unsupported file type. Supported: {', '.join(rag_mod.SUPPORTED_EXTS)}")
+    file_path = folder / safe_name
+
     with open(file_path, "wb") as f:
         f.write(base64.b64decode(req.content_b64))
-        
-    return {"status": "success", "filename": req.filename}
+
+    # Index synchronously so the file is answerable the moment the upload returns
+    try:
+        rag_mod.init_vector_db()
+        chunks = rag_mod.ingest_file(file_path, req.clearance, force=True)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Saved, but indexing failed: {e}")
+    router_mod.invalidate_semantic_cache()
+
+    if chunks == 0:
+        raise HTTPException(status_code=422, detail=f"{safe_name} was saved but has no extractable text (scanned/image-only PDF?). Upload a text-based copy.")
+    return {"status": "success", "filename": safe_name, "chunks": chunks}
 
 @app.get("/api/status")
 def get_system_status():

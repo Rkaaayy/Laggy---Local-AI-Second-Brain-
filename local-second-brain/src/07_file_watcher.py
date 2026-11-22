@@ -25,7 +25,7 @@ class PersonalKnowledgeHandler(FileSystemEventHandler):
 
     def _process_event(self, src_path: str, action: str):
         path = Path(src_path)
-        if path.suffix.lower() not in [".txt", ".md", ".pdf", ".py"]:
+        if path.suffix.lower() not in rag_mod.SUPPORTED_EXTS:
             return
 
         try:
@@ -39,9 +39,9 @@ class PersonalKnowledgeHandler(FileSystemEventHandler):
 
         try:
             rag_mod.init_vector_db()
-            folder = VAULT_DIR if clearance == "vault" else STANDARD_DIR
-            rag_mod.ingest_folder(folder, clearance_level=clearance)
-            print(f"[+ AUTO-INDEXED] Successfully indexed {path.name} into Qdrant!")
+            n = rag_mod.ingest_file(path, clearance)  
+            if n != -1:
+                print(f"[+ AUTO-INDEXED] {path.name}: {n} chunks")
         except Exception as e:
             print(f"[- ERROR] Failed to auto-index {path.name}: {e}")
 

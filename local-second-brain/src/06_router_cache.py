@@ -1,4 +1,5 @@
 import json
+import re
 import time
 import sqlite3
 from pathlib import Path
@@ -12,6 +13,7 @@ CHAT_DB_PATH = BASE_DIR / "data" / "chat_history.db"
 
 prompt_mod = import_module("01_prompt_and_memory")
 mcp_mod = import_module("03_mcp_server")
+rag_mod = import_module("02_rag_ingestion")
 auth_mod = import_module("04_auth_rbac")
 
 REDIS_HOST = "127.0.0.1"
@@ -70,11 +72,22 @@ def check_semantic_cache(query: str, user_role: str) -> tuple[str | None, list[f
 
 def store_in_semantic_cache(query: str, query_vec: list[float], response: str, user_role: str):
     res_lower = response.lower()
-    if any(x in res_lower for x in ["do not see that in your indexed files", "retrieved_local_context", "no relevant local files"]):
+    if "http://" in res_lower or "https://" in res_lower:
+        return  
+    if any(x in res_lower for x in ["do not see that in your indexed files", "retrieved_local_context", "no relevant local files",
+                                    "don't have that information", "do not have that information", "isn't in them", "not in the excerpts"]):
         return
     role_cache_key = f"{CACHE_KEY_PREFIX}{user_role}"
     entry = {"query": query, "vector": query_vec, "response": response, "timestamp": time.time()}
     redis_client.rpush(role_cache_key, json.dumps(entry))
+
+def invalidate_semantic_cache():
+    """Drop cached answers (call after the knowledge base changes so stale answers aren't served)."""
+    try:
+        for key in redis_client.scan_iter(f"{CACHE_KEY_PREFIX}*"):
+            redis_client.delete(key)
+    except Exception as e:
+        print(f"[*] Cache invalidation error: {e}")
 
 AGENT_KEYWORDS = [
     "file", "contract", "pin", "workout", "split", "diet", "meal",
@@ -85,11 +98,17 @@ AGENT_KEYWORDS = [
     "skill", "learn", "teach", "routine", "remember how to"
 ]
 
+ROUTE_FAST = "fast"
+ROUTE_AGENT = "agent"
+SMALL_TALK = re.compile(r"^\s*(hi|hello|hey|yo|thanks|thank you|ok|okay|cool|nice|good (morning|afternoon|evening|night)|bye)\b[\s!.?,]*$", re.I)
+
 def classify_and_route(query: str) -> str:
-    q_lower = query.lower()
-    if any(kw in q_lower for kw in AGENT_KEYWORDS) or len(query.split()) > 18:
-        return FRONTIER_LOCAL_MODEL
-    return SMALL_FAST_MODEL
+    """Only pure small talk skips the tool-using agent. Everything else (files, web, tasks, facts)
+    goes to the agent, which decides which tool to call. (Model names are identical, so route by label.)"""
+    return ROUTE_FAST if SMALL_TALK.match(query) else ROUTE_AGENT
+
+def model_for_route(route: str) -> str:
+    return SMALL_FAST_MODEL if route == ROUTE_FAST else FRONTIER_LOCAL_MODEL
 
 def stream_fast_model(user_query: str, sys_prompt: str, chat_history: list = None):
     messages = [{"role": "system", "content": sys_prompt}]
@@ -100,7 +119,8 @@ def stream_fast_model(user_query: str, sys_prompt: str, chat_history: list = Non
     stream_res = ollama.chat(
         model=SMALL_FAST_MODEL,
         messages=messages,
-        stream=True
+        stream=True,
+        options=prompt_mod.LLM_OPTIONS
     )
     for chunk in stream_res:
         yield chunk['message']['content']
@@ -122,19 +142,20 @@ def routed_query(user_query: str, session_jwt: str, chat_history: list = None, c
         return {"source": f"REDIS_SEMANTIC_CACHE", "model_used": "NONE", "latency_sec": round(elapsed, 3), "response": cached_ans}
 
     memory_context = retrieve_cross_chat_memory(user_query, current_session_id, user_role)
-    target_model = classify_and_route(user_query) if not is_followup else FRONTIER_LOCAL_MODEL
+    route = classify_and_route(user_query) if not is_followup else ROUTE_AGENT
+    target_model = model_for_route(route)
+    doc_context = rag_mod.retrieve_context(mcp_mod.build_rag_query(user_query, chat_history), allowed_clearances=session["allowed_clearances"])
+    used_docs = "No relevant local files" not in doc_context
 
-    if target_model == SMALL_FAST_MODEL:
-        sys_prompt = prompt_mod.load_system_prompt(memory_context=memory_context, active_skill=active_skill)
-        res = ollama.chat(
-            model=SMALL_FAST_MODEL,
-            messages=[{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_query}],
-        )
+    if route == ROUTE_FAST:
+        sys_prompt = prompt_mod.load_system_prompt(retrieved_context=doc_context, memory_context=memory_context, active_skill=active_skill)
+        messages = [{"role": "system", "content": sys_prompt}, *(chat_history or []), {"role": "user", "content": user_query}]
+        res = ollama.chat(model=SMALL_FAST_MODEL, messages=messages, options=prompt_mod.LLM_OPTIONS)
         answer = res["message"]["content"]
     else:
-        answer = mcp_mod.run_agent_turn(user_query, session_jwt=session_jwt, chat_history=chat_history, memory_context=memory_context, active_skill=active_skill)
+        answer = mcp_mod.run_agent_turn(user_query, session_jwt=session_jwt, chat_history=chat_history, memory_context=memory_context, active_skill=active_skill, retrieved_context=doc_context)
 
-    if not is_followup and query_vec is not None:
+    if not is_followup and query_vec is not None and not used_docs:
         store_in_semantic_cache(user_query, query_vec, answer, user_role)
 
     elapsed = time.perf_counter() - start_time

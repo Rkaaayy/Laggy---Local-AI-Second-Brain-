@@ -1,3 +1,5 @@
+import ast
+import re
 import sqlite3
 import subprocess
 import json
@@ -30,9 +32,7 @@ def init_tasks_db():
 def search_knowledge_base(query: str, auth_token: str) -> str:
     session = auth_mod.verify_token_and_permissions(auth_token, required_tool="search_knowledge_base")
     allowed = session["allowed_clearances"]
-    context = rag_mod.retrieve_context(query, allowed_clearances=allowed, top_k=3)
-    if not context or "No relevant local files" in context:
-        context = rag_mod.retrieve_context("notes roadmap project contract", allowed_clearances=allowed, top_k=5)
+    context = rag_mod.retrieve_context(query, allowed_clearances=allowed)
     if not context:
         return f"No documents found matching '{query}' for clearance level: {allowed}."
     return context
@@ -103,10 +103,19 @@ def read_skill_details(skill_name: str, auth_token: str = "") -> str:
 def search_the_web(query: str, auth_token: str) -> str:
     auth_mod.verify_token_and_permissions(auth_token, required_tool="search_the_web")
     try:
+        try:
+            from ddgs import DDGS
+        except ImportError:
+            from duckduckgo_search import DDGS
+        hits = DDGS().text(query, max_results=6)
+        if hits:
+            return "\n\n---\n\n".join(f"Title: {h.get('title')}\nURL: {h.get('href')}\nSummary: {h.get('body')}" for h in hits)
+    except Exception as e:
+        print(f"  [!] ddgs search unavailable, using HTML fallback: {e}")
+    try:
         import urllib.request
         import urllib.parse
-        import re
-        url = "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query)
+        url ="https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query)
         req = urllib.request.Request(url, data=None, headers={'User-Agent': 'Mozilla/5.0'})
         html = urllib.request.urlopen(req, timeout=10).read().decode('utf-8')
         results = []
@@ -234,17 +243,71 @@ TOOL_DISPATCH = {
     "read_skill_details": read_skill_details
 }
 
-def run_agent_turn(user_query: str, session_jwt: str, chat_history: list = None, max_steps: int = 4, memory_context: str = "", active_skill: str = None) -> str:
+def parse_text_tool_call(content: str):
+    """Detects a tool call that the model wrote as plain text, e.g. search_the_web("x") or
+    {"name": "search_the_web", "arguments": {"query": "x"}}. Returns (name, args_dict) or None."""
+    text = (content or "").strip()
+    if not text:
+        return None
+    # JSON form
+    for m in re.finditer(r"\{.*\}", text, re.S):
+        try:
+            obj = json.loads(m.group(0))
+        except Exception:
+            continue
+        name = obj.get("name") or obj.get("function")
+        args = obj.get("arguments") or obj.get("parameters") or {}
+        if isinstance(name, str) and name in TOOL_DISPATCH and isinstance(args, dict):
+            return name, args
+    # Python-call form
+    names = "|".join(TOOL_DISPATCH)
+    m = re.search(rf"\b({names})\s*\((.*?)\)\s*$", text, re.S | re.M)
+    if not m:
+        return None
+    name, raw = m.groups()
+    try:
+        call = ast.parse(f"{name}({raw})", mode="eval").body
+        params = list(next(s for s in OLLAMA_TOOL_SCHEMAS if s["function"]["name"] == name)["function"]["parameters"]["properties"])
+        args = {params[i]: ast.literal_eval(a) for i, a in enumerate(call.args) if i < len(params)}
+        args.update({k.arg: ast.literal_eval(k.value) for k in call.keywords})
+        return name, args
+    except Exception:
+        return None
+
+REFUSAL_RE = re.compile(r"(don't|do not|doesn't|does not|cannot|can't|unable to)[^.]{0,60}(have|find|know|access)[^.]{0,80}(information|details|data|answer|real-time)"
+                        r"|no (specific |relevant )?(information|details|results)|not (present|found|mentioned|included) in|would you like me to search|knowledge cutoff", re.I)
+
+def _finalize_answer(answer: str, user_query: str, chat_history, messages: list, session_jwt: str, used_web: bool) -> str:
+    """If the model gave up (or only 'offered' to search) without using the web, search automatically."""
+    answer = (answer or "").strip()
+    if used_web or (answer and not REFUSAL_RE.search(answer)):
+        return answer
+    search_q = build_rag_query(user_query, chat_history)
+    print(f"  [Auto-fallback] model had no answer -> search_the_web({search_q!r})")
+    web = search_the_web(search_q, auth_token=session_jwt)
+    messages.append({"role": "assistant", "content": answer})
+    messages.append({"role": "user", "content": (
+        f"Web search results for \"{search_q}\":\n\n{web}\n\n"
+        "Using these results, answer my last question directly and concisely. Cite the source URLs. "
+        "Do not ask permission and do not mention tools. If the results don't contain the answer, say what they do show.")})
+    final = ollama.chat(model="qwen2.5:7b", messages=messages, options=prompt_mod.LLM_OPTIONS)
+    return final["message"]["content"]
+
+def build_rag_query(user_query: str, chat_history: list = None) -> str:
+    """Short follow-ups ('and what about X?') borrow the previous user turn for retrieval; full questions stand alone."""
+    if chat_history and len(user_query.split()) < 5:
+        recent_user_msgs = [m["content"] for m in chat_history if m.get("role") == "user"]
+        if recent_user_msgs:
+            return f"{recent_user_msgs[-1]} {user_query}"
+    return user_query
+
+def run_agent_turn(user_query: str, session_jwt: str, chat_history: list = None, max_steps: int = 4, memory_context: str = "", active_skill: str = None, retrieved_context: str = None) -> str:
     session = auth_mod.verify_token_and_permissions(session_jwt)
     allowed_clearances = session["allowed_clearances"]
 
-    rag_search_query = user_query
-    if chat_history:
-        recent_user_msgs = [m["content"] for m in chat_history if m.get("role") == "user"]
-        if recent_user_msgs:
-            rag_search_query = f"{recent_user_msgs[-1]} {user_query}"
-
-    initial_rag_context = rag_mod.retrieve_context(rag_search_query, allowed_clearances=allowed_clearances, top_k=4)
+    initial_rag_context = retrieved_context
+    if initial_rag_context is None:
+        initial_rag_context = rag_mod.retrieve_context(build_rag_query(user_query, chat_history), allowed_clearances=allowed_clearances)
     sys_prompt = prompt_mod.load_system_prompt(retrieved_context=initial_rag_context, memory_context=memory_context, active_skill=active_skill)
 
     messages = [{"role": "system", "content": sys_prompt}]
@@ -254,25 +317,34 @@ def run_agent_turn(user_query: str, session_jwt: str, chat_history: list = None,
         
     messages.append({"role": "user", "content": user_query})
 
+    used_web = False
     for step in range(max_steps):
-        response = ollama.chat(model="qwen2.5:7b", messages=messages, tools=OLLAMA_TOOL_SCHEMAS)
+        response = ollama.chat(model="qwen2.5:7b", messages=messages, tools=OLLAMA_TOOL_SCHEMAS, options=prompt_mod.LLM_OPTIONS)
         msg = response["message"]
-        messages.append(msg)
-
+        content = msg.get("content") or ""
         tool_calls = msg.get("tool_calls")
-        if not tool_calls: return msg["content"]
+
+        if not tool_calls:
+            parsed = parse_text_tool_call(content)
+            if parsed:
+                tool_calls = [{"function": {"name": parsed[0], "arguments": parsed[1]}}]
+                msg = {"role": "assistant", "content": "", "tool_calls": tool_calls}
+        if not tool_calls:
+            return _finalize_answer(content, user_query, chat_history, messages, session_jwt, used_web)
+        messages.append(msg)
 
         for call in tool_calls:
             fn_name = call["function"]["name"]
             fn_args = call["function"]["arguments"]
             print(f"  [Step {step+1} MCP Tool Call] -> {fn_name}({fn_args})")
+            used_web = used_web or fn_name == "search_the_web"
 
             try:
-                tool_output = TOOL_DISPATCH.get(fn_name)(**fn_args, auth_token=session_jwt)
+                tool_output = TOOL_DISPATCH[fn_name](**fn_args, auth_token=session_jwt)
             except Exception as e:
-                tool_output = str(e)
-            
+                tool_output = f"Tool error: {e}"
+
             messages.append({"role": "tool", "content": str(tool_output)})
 
-    final_response = ollama.chat(model="qwen2.5:7b", messages=messages)
+    final_response = ollama.chat(model="qwen2.5:7b", messages=messages, options=prompt_mod.LLM_OPTIONS)
     return final_response["message"]["content"]
