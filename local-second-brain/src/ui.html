@@ -141,14 +141,15 @@
     <div class="main-content">
       <div class="header glass" id="header-glass">
         <div class="logo-title">
-          <img src="/static/logo.png" alt="Laggy Logo" />
+          <img src="/static/logo.png" alt="Logo" onerror="this.style.display='none'" />
           <div>
-            <h2 style="margin:0;">LAGGY — Local AI Assistant</h2>
-            <small style="color:#94a3b8;">Air-Gapped on 127.0.0.1 | RTX 3070</small>
+            <h2 style="margin:0;" id="assistant-title">Laggy — Local AI Assistant</h2>
+            <small style="color:#94a3b8;">Runs locally on 127.0.0.1</small>
           </div>
         </div>
         <div>
           <span id="role-badge" class="badge std">Role: standard</span>
+          <button class="action-btn" onclick="editProfile()" style="margin-left:0.5rem;" title="Set your name and the assistant's name">⚙️ Profile</button>
           <button class="vault-btn action-btn" onclick="unlockVault()" style="margin-left:0.5rem;">🔓 Unlock 2FA Vault</button>
           <button class="action-btn" onclick="exportChat()" style="margin-left:0.5rem;">📥 Export Chat</button>
           <button class="action-btn" onclick="startNewChat()" style="margin-left:0.5rem;">✨ New Chat</button>
@@ -198,13 +199,15 @@
       const chatBox = document.getElementById("chat-box");
       const messages = chatBox.querySelectorAll(".msg");
       
-      if (messages.length === 0 || (messages.length === 1 && chatBox.innerText.includes("Welcome to Laggy"))) {
+      if (messages.length === 0 || (messages.length === 1 && chatBox.querySelector("h2"))) {
         alert("There is no chat history to export.");
         return;
       }
 
+      const botName = profile.assistant_name.toUpperCase();
+      const userName = (profile.owner_name && profile.owner_name !== "User" ? profile.owner_name : "USER").toUpperCase();
       let exportContent = "=================================================\n";
-      exportContent += "         LAGGY - LOCAL SECOND BRAIN EXPORT       \n";
+      exportContent += `   ${botName} - LOCAL SECOND BRAIN EXPORT\n`;
       exportContent += "=================================================\n\n";
 
       messages.forEach(msg => {
@@ -215,7 +218,7 @@
         const metaDiv = clone.querySelector(".meta");
         if (metaDiv) metaDiv.remove();
 
-        const sender = msg.classList.contains("user-msg") ? "USER:" : "LAGGY:";
+        const sender = msg.classList.contains("user-msg") ? `${userName}:` : `${botName}:`;
         exportContent += `${sender}\n${clone.innerText.trim()}\n\n`;
       });
 
@@ -223,7 +226,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `Laggy_Chat_${new Date().toISOString().split('T')[0]}.txt`;
+      a.download = `${profile.assistant_name.replace(/\s+/g, "_")}_Chat_${new Date().toISOString().split('T')[0]}.txt`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -274,9 +277,45 @@
       } catch (err) {}
       
       setupTextarea();
+      await loadProfile();
       alsoFetchAuth(null);
       refreshSkills();
     });
+
+    // ---- Profile: the assistant's name and your name (stored in data/profile.json) ----
+    let profile = { assistant_name: "Laggy", owner_name: "User" };
+
+    function applyProfile() {
+      const a = profile.assistant_name;
+      document.title = a + " — Local Second Brain";
+      const t = document.getElementById("assistant-title");
+      if (t) t.textContent = a + " — Local AI Assistant";
+    }
+
+    async function loadProfile() {
+      try {
+        const res = await fetch("/api/profile");
+        if (res.ok) profile = await res.json();
+      } catch (e) {}
+      applyProfile();
+    }
+
+    async function editProfile() {
+      const assistant = prompt("What should the assistant be called?", profile.assistant_name);
+      if (assistant === null) return;
+      const owner = prompt("What should the assistant call you?", profile.owner_name === "User" ? "" : profile.owner_name);
+      if (owner === null) return;
+      try {
+        const res = await fetch("/api/profile", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ token: jwtToken, assistant_name: assistant, owner_name: owner })
+        });
+        if (!res.ok) throw new Error(await res.text());
+        profile = await res.json();
+        applyProfile();
+        if (currentSessionId === null) showGreeting();
+      } catch (e) { alert("Could not save profile: " + e.message); }
+    }
 
     async function alsoFetchAuth(code) {
       const res = await fetch("/api/auth", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({totp_code: code}) });
@@ -307,7 +346,7 @@
     }
 
     async function unlockVault() {
-      const code = prompt("Enter your 6-digit TOTP code (or type UNLOCK for local demo):", "UNLOCK");
+      const code = prompt("Enter the 6-digit code from your authenticator app:", "");
       if (code) await alsoFetchAuth(code);
     }
 
@@ -349,7 +388,7 @@
       document.getElementById("chat-box").innerHTML = `
         <div class="msg bot-msg" style="align-self:center; margin:auto; text-align:center; background:transparent; border:none;">
           <img src="/static/logo.png" style="width:80px; filter:drop-shadow(0 4px 6px rgba(0,0,0,0.4)); margin-bottom:1rem;" />
-          <h2 style="margin:0 0 0.5rem 0;">Welcome to Laggy.</h2>
+          <h2 style="margin:0 0 0.5rem 0;">${profile.owner_name && profile.owner_name !== "User" ? `Hi ${escapeHtml(profile.owner_name)}, I'm ${escapeHtml(profile.assistant_name)}.` : `Welcome to ${escapeHtml(profile.assistant_name)}.`}</h2>
           <p style="color:#94a3b8; margin:0;">How can I help you organize your thoughts today?</p>
         </div>
       `;
@@ -504,7 +543,7 @@
       const markdownBody = document.createElement("div");
       markdownBody.className = "markdown-body";
       
-      markdownBody.innerHTML = `<div class="loading-msg" id="thinking-anim"><span>Laggy is thinking</span><div class="dots"><span></span><span></span><span></span></div></div>`;
+      markdownBody.innerHTML = `<div class="loading-msg" id="thinking-anim"><span>${escapeHtml(profile.assistant_name)} is thinking</span><div class="dots"><span></span><span></span><span></span></div></div>`;
       msgDiv.appendChild(markdownBody);
       
       const metaDiv = document.createElement("div");

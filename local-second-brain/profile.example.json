@@ -1,0 +1,10 @@
+{
+  "assistant_name": "Laggy",
+  "owner_name": "Your Name",
+  "role": "Your role or occupation (optional)",
+  "preferences": [
+    "Keep answers concise and direct.",
+    "Cite the exact source filename in brackets like [filename.pdf] when referencing personal facts.",
+    "Format code snippets with proper markdown."
+  ]
+}

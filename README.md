@@ -26,6 +26,7 @@ It reads the documents you upload (transcripts, contracts, plans, notes) and ans
 14. [Automated Testing](#automated-testing)
 15. [Project Layout](#project-layout)
 16. [Troubleshooting & Known Limitations](#troubleshooting--known-limitations)
+17. [License](#license)
 
 ---
 
@@ -149,8 +150,8 @@ Prefer plain Docker? `docker run -d -p 127.0.0.1:6333:6333 qdrant/qdrant` and `d
 ## Step 3: Clone Repository & Install Dependencies
 
 ```bash
-git clone https://github.com/yourusername/Laggy---Local-AI-Second-Brain.git
-cd Laggy---Local-AI-Second-Brain/local-second-brain
+git clone https://github.com/Rkaaayy/<repo-name>.git
+cd <repo-name>/local-second-brain
 pip install -r requirements.txt
 ```
 
@@ -184,10 +185,12 @@ local-second-brain/
 │   ├── skills/           # Custom SKILL.md folders
 │   ├── standard_docs/    # Standard RAG documents
 │   ├── vault_docs/       # 2FA-protected RAG documents
-│   ├── bg.jpg, logo.png  # Optional UI wallpaper and logo (served at /static)
-│   └── profile.json      # Assistant / owner preferences
+│   ├── bg.jpg, logo.png  # Optional UI wallpaper and logo (add your own; only these two are served at /static)
+│   ├── profile.json      # Your name, the assistant's name, preferences (copy of profile.example.json)
+│   └── .secrets.json     # Auto-generated JWT + TOTP secrets (never commit)
 ├── src/
 ├── evals/
+├── profile.example.json  # Template for data/profile.json
 ├── requirements.txt
 ├── docker-compose.yaml
 └── run_tests.bat
@@ -203,19 +206,30 @@ mkdir -p data/output_notes data/skills data/standard_docs data/vault_docs
 mkdir data\output_notes data\skills data\standard_docs data\vault_docs
 ```
 
-Create `data/profile.json`:
+### Set your name and the assistant's name
+
+Copy the template and edit it:
+
+```bash
+cp profile.example.json data/profile.json        # Windows: copy profile.example.json data\profile.json
+```
 
 ```json
 {
   "assistant_name": "Laggy",
   "owner_name": "Your Name",
-  "role": "Your Role",
+  "role": "Your role or occupation (optional)",
   "preferences": [
     "Keep answers concise and direct.",
     "Cite the exact source filename in brackets like [filename.pdf] when referencing personal facts."
   ]
 }
 ```
+
+- `assistant_name` is what the assistant calls itself and what the UI shows (title, greeting, "is thinking", chat export).
+- `owner_name` is how the assistant addresses you.
+- You can also change both from the UI with the **⚙️ Profile** button; the change is saved to `data/profile.json` and applies immediately, no restart needed.
+- Without a `profile.json`, the defaults are `Laggy` and `User`.
 
 Supported document types: `.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.json`, `.log`, `.py`. You can upload through the UI or drop files directly into `data/standard_docs/` / `data/vault_docs/` (a background file watcher indexes them automatically).
 
@@ -256,9 +270,23 @@ python src/reset_qdrant.py
 Laggy uses a zero-trust model. By default you are a `standard` user (can query `standard_docs` only). To read `vault_docs`, elevate to `vault_admin` for 10 minutes:
 
 1. Click **"Unlock 2FA Vault"** in the UI.
-2. Enter your 6-digit TOTP code (or type `UNLOCK` for local testing).
+2. Enter the 6-digit code from your authenticator app.
 
-Change the JWT secret and TOTP secret in `src/04_auth_rbac.py` before using this for anything real.
+### Secrets and authenticator setup
+
+Nothing secret is stored in the code. On first start Laggy generates a fresh JWT signing secret and a TOTP secret and saves them to `data/.secrets.json` (git-ignored, local to your machine). The TOTP secret is printed once in the server console. To enrol your authenticator app (Google Authenticator, Authy, Bitwarden, ...) at any time, run:
+
+```bash
+python src/04_auth_rbac.py
+```
+
+It prints the TOTP secret and an `otpauth://` URI (paste the secret manually, or turn the URI into a QR code).
+
+To manage the secrets yourself, set the environment variables `LAGGY_JWT_SECRET` and `LAGGY_TOTP_SECRET` (a base32 string); they take priority over the generated file. Never commit either value.
+
+**Debug unlock (off by default).** For quick local demos only, set `LAGGY_DEBUG_UNLOCK=1` before starting the server: typing `UNLOCK` then grants `vault_admin` without an authenticator, and the API echoes the current code. Leave this off on any shared machine.
+
+**What the web server exposes.** Only `data/logo.png` and `data/bg.jpg` are served at `/static`; your documents, chat database and secrets are never served.
 
 ### Tools
 
@@ -290,7 +318,9 @@ Each skill lives in its own folder under `data/skills/` with a `SKILL.md` (YAML 
 | Semantic-cache threshold | `SIMILARITY_THRESHOLD` in `src/06_router_cache.py` | `0.86` |
 | Chunking | `chunk_text()` in `src/02_rag_ingestion.py` | 1200 chars, 200 overlap |
 | Web research size | constants at top of `src/08_web_research.py` | 6 results, 3 pages read, 2000 chars each |
-| JWT / TOTP secrets | `src/04_auth_rbac.py` | placeholders (change them) |
+| JWT / TOTP secrets | env `LAGGY_JWT_SECRET`, `LAGGY_TOTP_SECRET`, else auto-generated `data/.secrets.json` | generated on first run |
+| Debug unlock | env `LAGGY_DEBUG_UNLOCK=1` | off |
+| Assistant / your name | `data/profile.json` or the UI **Profile** button | `Laggy` / `User` |
 
 Windows (PowerShell) example: `$env:LAGGY_MODEL = "qwen2.5:14b"; python src/main.py`.
 
@@ -298,7 +328,7 @@ Windows (PowerShell) example: `$env:LAGGY_MODEL = "qwen2.5:14b"; python src/main
 
 ## Automated Testing
 
-`test_suite.py` runs end-to-end diagnostics against the running API (auth, chat, RAG, guardrails, tools) and writes logs to `logs/`. On Windows, `run_tests.bat` boots the server, waits, runs the suite and saves everything. Golden question/answer evals live in `evals/`. Run the suite while the server and the Docker services are up.
+`test_suite.py` runs end-to-end diagnostics against the running API (auth, chat, RAG, guardrails, tools) and writes logs to `logs/`. On Windows, `run_tests.bat` boots the server, waits, runs the suite and saves everything. Golden question/answer evals live in `evals/`; they use made-up sample values (e.g. the PIN `7391-SAMPLE`, a job start date of March 1, 2027), so create matching sample documents or edit `evals/golden_personal_qa.json` to fit your own files. The suite reads the same JWT secret as the server (from `LAGGY_JWT_SECRET` or `data/.secrets.json`), so start the server once first. Run it while the server and the Docker services are up.
 
 ---
 
@@ -310,7 +340,9 @@ Windows (PowerShell) example: `$env:LAGGY_MODEL = "qwen2.5:14b"; python src/main
 | `src/01_prompt_and_memory.py` | System prompt, skills loader, model/context settings |
 | `src/02_rag_ingestion.py` | Parsing, chunking, embedding, Qdrant indexing, hybrid retrieval |
 | `src/03_mcp_server.py` | Tool definitions and the agent loop (tool-call recovery, fallbacks) |
-| `src/04_auth_rbac.py` | JWT sessions, TOTP 2FA, RBAC policy |
+| `src/04_auth_rbac.py` | JWT sessions, TOTP 2FA, RBAC policy, secret generation (run it to enrol your authenticator) |
+| `profile.example.json` | Template for `data/profile.json` (your name, assistant name, preferences) |
+| `LICENSE` | MIT licence |
 | `src/05_guardrails.py` | Llama Guard input check, Presidio output redaction |
 | `src/06_router_cache.py` | Small-talk routing, semantic cache, cross-chat memory |
 | `src/07_file_watcher.py` | Auto-indexes files dropped into the data folders |
@@ -329,3 +361,9 @@ Windows (PowerShell) example: `$env:LAGGY_MODEL = "qwen2.5:14b"; python src/main
 - **RBAC allow-list gap** — `save_file_to_disk`, `execute_terminal_command`, `learn_new_skill` and `read_skill_details` are implemented, but their names are not yet listed in `RBAC_POLICIES` in `src/04_auth_rbac.py` (which currently lists `save_markdown_note` and `read_vault_record` instead), so calls to them are rejected for every role until the policy is updated.
 - **Terminal tool** — it runs commands without a confirmation prompt; only enable it where you trust the model and prompts.
 - **Streaming** — greetings stream token by token; routed answers (files/web/actions) arrive as a single block.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

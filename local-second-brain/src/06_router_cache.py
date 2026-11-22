@@ -45,7 +45,7 @@ def retrieve_cross_chat_memory(query: str, current_session_id: str, user_role: s
                 
             score = cosine_similarity(query_vec, item["vector"])
             if score > 0.65: 
-                relevant_memories.append(f"User previously asked: '{item['query']}'\nLaggy answered: '{item['response'][:300]}...'")
+                relevant_memories.append(f"User previously asked: '{item['query']}'\nAssistant answered: '{item['response'][:300]}...'")
         
         if relevant_memories:
             return "\n\n".join(relevant_memories[:3])

@@ -33,12 +33,12 @@ def run_all_evaluations():
     for case in cases:
         if case["role"] == "vault_admin":
             token = auth_mod.create_session_token(
-                "Hrishikesh", totp_code=auth_mod.get_current_totp_code()
+                "eval_user", totp_code=auth_mod.get_current_totp_code()
             )
         else:
-            token = auth_mod.create_session_token("Hrishikesh")
+            token = auth_mod.create_session_token("eval_user")
 
-        result = main_mod.process_aegis_request(case["query"], token)
+        result = main_mod.process_laggy_request(case["query"], token)
         ans_lower = result["response"].lower()
 
         # Check expected keywords

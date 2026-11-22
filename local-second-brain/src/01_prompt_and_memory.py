@@ -11,6 +11,39 @@ SKILLS_DIR = BASE_DIR / "data" / "skills"
 CHAT_MODEL = os.environ.get("LAGGY_MODEL", "qwen2.5:7b")
 LLM_OPTIONS = {"temperature": 0.1, "num_ctx": 8192}
 
+# ---- Profile: the user's name and the agent's name (edit data/profile.json, or use the UI "Profile" button) ----
+DEFAULT_PROFILE = {"assistant_name": "Laggy", "owner_name": "User", "preferences": []}
+_NAME_ALLOWED = re.compile(r"[^\w .'\-]", re.UNICODE)
+
+def clean_name(value, fallback: str) -> str:
+    """Names go into the system prompt, so keep them short, single-line and free of odd characters."""
+    name = _NAME_ALLOWED.sub("", str(value or "")).strip()[:40]
+    return name or fallback
+
+def load_profile() -> dict:
+    profile = dict(DEFAULT_PROFILE)
+    if PROFILE_PATH.exists():
+        try:
+            profile.update(json.loads(PROFILE_PATH.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    profile["assistant_name"] = clean_name(profile.get("assistant_name"), DEFAULT_PROFILE["assistant_name"])
+    profile["owner_name"] = clean_name(profile.get("owner_name"), DEFAULT_PROFILE["owner_name"])
+    if not isinstance(profile.get("preferences"), list):
+        profile["preferences"] = []
+    return profile
+
+def save_profile(assistant_name: str = None, owner_name: str = None) -> dict:
+    """Updates only the names; other keys in profile.json (role, preferences, ...) are preserved."""
+    profile = load_profile()
+    if assistant_name is not None:
+        profile["assistant_name"] = clean_name(assistant_name, DEFAULT_PROFILE["assistant_name"])
+    if owner_name is not None:
+        profile["owner_name"] = clean_name(owner_name, DEFAULT_PROFILE["owner_name"])
+    PROFILE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    PROFILE_PATH.write_text(json.dumps(profile, indent=2, ensure_ascii=False), encoding="utf-8")
+    return profile
+
 def get_all_skills() -> list:
     skills = []
     if not SKILLS_DIR.exists(): return skills
@@ -44,10 +77,10 @@ def get_skill_summaries() -> str:
     return "\n".join(summaries) if summaries else "None learned yet."
 
 def load_system_prompt(retrieved_context: str = "", memory_context: str = "", active_skill: str = None) -> str:
-    if PROFILE_PATH.exists():
-        profile = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
-    else:
-        profile = {"assistant_name": "Laggy", "owner_name": "Hrishikesh", "preferences": []}
+    profile = load_profile()
+    owner_hint = ""
+    if profile["owner_name"] != DEFAULT_PROFILE["owner_name"]:
+        owner_hint = f" The user's name is {profile['owner_name']}; use it naturally and sparingly (e.g. a greeting), never in every sentence."
 
     prefs = "\n".join(f"- {p}" for p in profile.get("preferences", []))
 
@@ -63,7 +96,7 @@ def load_system_prompt(retrieved_context: str = "", memory_context: str = "", ac
     memory_block = memory_context if memory_context else "No relevant previous conversations."
 
     today = datetime.date.today().strftime("%A, %B %d, %Y")
-    prompt = f"""You are {profile.get('assistant_name')}, a highly capable AI assistant for {profile.get('owner_name')}. Today's date is {today}.
+    prompt = f"""You are {profile.get('assistant_name')}, a highly capable AI assistant for {profile.get('owner_name')}. Your name is {profile.get('assistant_name')}.{owner_hint} Today's date is {today}.
 
 CORE OPERATING MODES:
 {prefs}

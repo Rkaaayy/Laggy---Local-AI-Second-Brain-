@@ -42,3 +42,7 @@ logs/
 *.sqlite
 __pycache__/
 venv/
+# Secrets / environment
+.env
+.env.*
+*.secrets.json

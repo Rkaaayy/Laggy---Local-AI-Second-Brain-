@@ -1,13 +1,60 @@
+import os
+import json
 import time
+import secrets
+from pathlib import Path
 import jwt
 import pyotp
 
-# Strictly local cryptographic secret (in production, load from a local .env file)
-JWT_SECRET = "laggy-local-zero-trust-secret-key-2026"
+BASE_DIR = Path(__file__).resolve().parent.parent
+SECRETS_PATH = BASE_DIR / "data" / ".secrets.json"  # inside data/, which is git-ignored
+
 JWT_ALGORITHM = "HS256"
 
-# Base32 TOTP secret (compatible with Google Authenticator / Authy / Bitwarden)
-TOTP_SECRET = "JBSWY3DPEHPK3PXP"
+
+def _load_secrets() -> tuple[str, str]:
+    """
+    Secrets are never hardcoded. Resolution order for each one:
+      1. Environment variable  (LAGGY_JWT_SECRET / LAGGY_TOTP_SECRET)
+      2. data/.secrets.json    (auto-generated on first run, local to this machine, git-ignored)
+    """
+    stored = {}
+    if SECRETS_PATH.exists():
+        try:
+            stored = json.loads(SECRETS_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            stored = {}
+
+    jwt_secret = os.environ.get("LAGGY_JWT_SECRET") or stored.get("jwt_secret")
+    totp_secret = os.environ.get("LAGGY_TOTP_SECRET") or stored.get("totp_secret")
+
+    generated_totp = False
+    changed = False
+    if not jwt_secret:
+        jwt_secret = secrets.token_urlsafe(48)
+        stored["jwt_secret"] = jwt_secret
+        changed = True
+    if not totp_secret:
+        totp_secret = pyotp.random_base32()
+        stored["totp_secret"] = totp_secret
+        changed = generated_totp = True
+
+    if changed:
+        SECRETS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        SECRETS_PATH.write_text(json.dumps(stored, indent=2), encoding="utf-8")
+        try:
+            os.chmod(SECRETS_PATH, 0o600)
+        except OSError:
+            pass
+        print(f"[auth] Generated new local secrets -> {SECRETS_PATH}")
+        if generated_totp:
+            print("[auth] Add this to your authenticator app (Google Authenticator / Authy / Bitwarden) to unlock the vault:")
+            print(f"[auth]   TOTP secret : {totp_secret}")
+            print(f"[auth]   Or run      : python src/04_auth_rbac.py   (prints the otpauth:// URI)")
+    return jwt_secret, totp_secret
+
+
+JWT_SECRET, TOTP_SECRET = _load_secrets()
 
 # Role-Based Access Control (RBAC) Policy Matrix
 RBAC_POLICIES = {
@@ -29,9 +76,13 @@ RBAC_POLICIES = {
 
 
 def get_current_totp_code() -> str:
-    """Helper to generate the current 6-digit 2FA code locally for testing."""
-    totp = pyotp.TOTP(TOTP_SECRET)
-    return totp.now()
+    """Current 6-digit code. Used only by local tests / the opt-in debug unlock."""
+    return pyotp.TOTP(TOTP_SECRET).now()
+
+
+def get_provisioning_uri(account: str = "local-user", issuer: str = "Laggy") -> str:
+    """otpauth:// URI you can turn into a QR code or paste into an authenticator app."""
+    return pyotp.TOTP(TOTP_SECRET).provisioning_uri(name=account, issuer_name=issuer)
 
 
 def create_session_token(username: str, totp_code: str = None, ttl_seconds: int = 600) -> str:
@@ -84,3 +135,9 @@ def verify_token_and_permissions(token: str, required_tool: str = None) -> dict:
         "allowed_clearances": policy["allowed_clearances"],
         "allowed_tools": policy["allowed_tools"],
     }
+
+
+if __name__ == "__main__":
+    # `python src/04_auth_rbac.py` -> show how to enrol your authenticator app
+    print("TOTP secret      :", TOTP_SECRET)
+    print("Authenticator URI:", get_provisioning_uri())

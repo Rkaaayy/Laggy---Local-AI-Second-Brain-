@@ -11,7 +11,7 @@ GUARD_MODEL = "llama-guard3:1b"
 analyzer = AnalyzerEngine()
 anonymizer = AnonymizerEngine()
 
-# Custom recognizer for your personal Vault PIN format (e.g., 9942-ALPHA)
+# Custom recognizer for your personal Vault PIN format (e.g., 7391-SAMPLE)
 vault_pin_pattern = Pattern(name="vault_pin_pattern", regex=r"\b\d{4}-[A-Z]{4,10}\b", score=0.95)
 vault_recognizer = PatternRecognizer(supported_entity="VAULT_SECRET_PIN", patterns=[vault_pin_pattern])
 analyzer.registry.add_recognizer(vault_recognizer)

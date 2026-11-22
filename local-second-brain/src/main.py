@@ -10,7 +10,7 @@ from pathlib import Path
 from importlib import import_module
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse, FileResponse
 from pydantic import BaseModel
 import uvicorn
 
@@ -103,10 +103,27 @@ def process_laggy_request(user_query: str, session_jwt: str, session_id: str = N
     return _execute_pipeline()
 
 app = FastAPI(title="Laggy Local Second Brain")
-app.mount("/static", StaticFiles(directory=str(DATA_DIR)), name="static")
+# Only the UI branding images are public. Never mount all of data/ (it holds your documents, chat DB and secrets).
+PUBLIC_ASSETS = {"logo.png", "bg.jpg"}
+
+@app.get("/static/{asset_name}")
+def static_asset(asset_name: str):
+    path = DATA_DIR / asset_name
+    if asset_name not in PUBLIC_ASSETS or not path.is_file():
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(path)
+
+# Local-demo escape hatch. OFF by default. When enabled (LAGGY_DEBUG_UNLOCK=1) the code "UNLOCK" grants
+# vault_admin without an authenticator and the current TOTP code is echoed back. Never enable on a shared machine.
+DEBUG_UNLOCK = os.environ.get("LAGGY_DEBUG_UNLOCK") == "1"
+SESSION_USER = "local_user"
 
 class AuthRequest(BaseModel):
     totp_code: str | None = None
+class ProfileRequest(BaseModel):
+    token: str
+    assistant_name: str | None = None
+    owner_name: str | None = None
 class ChatRequest(BaseModel):
     query: str
     token: str
@@ -135,12 +152,31 @@ def startup_event():
 @app.post("/api/auth")
 def authenticate(req: AuthRequest):
     try:
-        code = auth_mod.get_current_totp_code() if req.totp_code == "UNLOCK" else req.totp_code
-        token = auth_mod.create_session_token("Hrishikesh", totp_code=code)
+        code = req.totp_code
+        if DEBUG_UNLOCK and code == "UNLOCK":
+            code = auth_mod.get_current_totp_code()
+        token = auth_mod.create_session_token(SESSION_USER, totp_code=code)
         info = auth_mod.verify_token_and_permissions(token)
-        return {"token": token, "role": info["role"], "live_totp_hint": auth_mod.get_current_totp_code()}
+        response = {"token": token, "role": info["role"]}
+        if DEBUG_UNLOCK:
+            response["live_totp_hint"] = auth_mod.get_current_totp_code()
+        return response
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
+
+@app.get("/api/profile")
+def get_profile():
+    p = prompt_mod.load_profile()
+    return {"assistant_name": p["assistant_name"], "owner_name": p["owner_name"]}
+
+@app.post("/api/profile")
+def update_profile(req: ProfileRequest):
+    try:
+        auth_mod.verify_token_and_permissions(req.token)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    p = prompt_mod.save_profile(assistant_name=req.assistant_name, owner_name=req.owner_name)
+    return {"assistant_name": p["assistant_name"], "owner_name": p["owner_name"]}
 
 @app.post("/api/chat")
 def chat_endpoint(req: ChatRequest):
