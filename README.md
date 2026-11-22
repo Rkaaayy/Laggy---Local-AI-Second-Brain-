@@ -150,8 +150,8 @@ Prefer plain Docker? `docker run -d -p 127.0.0.1:6333:6333 qdrant/qdrant` and `d
 ## Step 3: Clone Repository & Install Dependencies
 
 ```bash
-git clone https://github.com/Rkaaayy/<repo-name>.git
-cd <repo-name>/local-second-brain
+git clone https://github.com/Rkaaayy/Laggy---Local-AI-Second-Brain-.git
+cd Laggy---Local-AI-Second-Brain-/local-second-brain
 pip install -r requirements.txt
 ```
 
