@@ -11,6 +11,9 @@ SECRETS_PATH = BASE_DIR / "data" / ".secrets.json"  # inside data/, which is git
 
 JWT_ALGORITHM = "HS256"
 
+# How long a login (standard or vault_admin) lasts before it must be renewed. Default 1 hour.
+SESSION_TTL_SECONDS = int(os.environ.get("LAGGY_SESSION_TTL_SECONDS", "3600"))
+
 
 def _load_secrets() -> tuple[str, str]:
     """
@@ -85,11 +88,12 @@ def get_provisioning_uri(account: str = "local-user", issuer: str = "Laggy") -> 
     return pyotp.TOTP(TOTP_SECRET).provisioning_uri(name=account, issuer_name=issuer)
 
 
-def create_session_token(username: str, totp_code: str = None, ttl_seconds: int = 600) -> str:
+def create_session_token(username: str, totp_code: str = None, ttl_seconds: int = None) -> str:
     """
     Issues a signed JWT token.
     - Default login gets 'standard' role.
-    - Providing a valid 6-digit TOTP code elevates the token to 'vault_admin' for 10 minutes.
+    - Providing a valid 6-digit TOTP code elevates the token to 'vault_admin' for SESSION_TTL_SECONDS (default 1 hour).
+    
     """
     role = "standard"
     if totp_code:
@@ -103,7 +107,7 @@ def create_session_token(username: str, totp_code: str = None, ttl_seconds: int 
         "sub": username,
         "role": role,
         "iat": int(time.time()),
-        "exp": int(time.time()) + ttl_seconds,
+        "exp": int(time.time()) + (ttl_seconds or SESSION_TTL_SECONDS),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 

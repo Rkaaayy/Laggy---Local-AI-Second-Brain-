@@ -65,7 +65,7 @@ def generate_test_token(role="standard"):
         "sub": "TestUser",
         "role": role,
         "iat": int(time.time()),
-        "exp": int(time.time()) + 600,
+        "exp": int(time.time()) + 3600,
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 

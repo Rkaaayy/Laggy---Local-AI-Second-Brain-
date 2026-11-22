@@ -317,19 +317,47 @@
       } catch (e) { alert("Could not save profile: " + e.message); }
     }
 
-    async function alsoFetchAuth(code) {
+    function setRoleBadge(role) {
+      const badge = document.getElementById("role-badge");
+      badge.textContent = "Role: " + role;
+      badge.className = "badge " + (role === "vault_admin" ? "vault" : "std");
+    }
+    function isVault() { return document.getElementById("role-badge").textContent.includes("vault_admin"); }
+
+    async function alsoFetchAuth(code, keepChat = false) {
       const res = await fetch("/api/auth", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({totp_code: code}) });
-      if (!res.ok) { alert("Invalid 2FA Code!"); return; }
+      if (!res.ok) { alert("Invalid 2FA Code! Open your authenticator app and enter the current 6-digit code."); return false; }
       const data = await res.json();
       jwtToken = data.token;
-      
-      const badge = document.getElementById("role-badge");
-      badge.textContent = "Role: " + data.role;
-      badge.className = "badge " + (data.role === "vault_admin" ? "vault" : "std");
-      
-      startNewChat();
+      setRoleBadge(data.role);
+
+      if (!keepChat) startNewChat();
       refreshSidebar();
       loadSessions();
+      return true;
+    }
+
+    // Sessions last 1 hour by default (LAGGY_SESSION_TTL_SECONDS). Standard sessions renew silently; a vault session can only be regained with a fresh code.
+    async function refreshStandardToken() {
+      try {
+        const res = await fetch("/api/auth", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({totp_code: null}) });
+        if (!res.ok) return false;
+        const data = await res.json();
+        jwtToken = data.token;
+        setRoleBadge(data.role);
+        return true;
+      } catch (e) { return false; }
+    }
+
+    let expiryAlertOpen = false;
+    async function onAuthExpired() {
+      if (expiryAlertOpen) return;
+      const wasVault = isVault();
+      await refreshStandardToken();
+      if (!wasVault) return;                       // standard session: renewed silently, nothing to ask
+      expiryAlertOpen = true;
+      alert("🔒 Your vault session expired.\n\nYou are back to the standard role. Open your authenticator app and enter the current 6-digit code to unlock the vault again.");
+      try { await unlockVault(true); } finally { expiryAlertOpen = false; }
     }
 
     async function refreshSkills() {
@@ -345,9 +373,9 @@
       } catch (e) {}
     }
 
-    async function unlockVault() {
+    async function unlockVault(keepChat = false) {
       const code = prompt("Enter the 6-digit code from your authenticator app:", "");
-      if (code) await alsoFetchAuth(code);
+      if (code) await alsoFetchAuth(code.trim(), keepChat === true);
     }
 
     async function refreshSidebar() {
@@ -371,6 +399,8 @@
     async function loadSessions() {
       if (!jwtToken) return;
       const res = await fetch(`/api/sessions?token=${jwtToken}`);
+      if (res.status === 403) { await onAuthExpired(); return; }
+      if (!res.ok) return;
       const sessions = await res.json();
       const topicList = document.getElementById("topic-list");
       
@@ -404,6 +434,7 @@
     async function loadChat(sessionId) {
       currentSessionId = sessionId;
       const res = await fetch(`/api/sessions/${sessionId}?token=${jwtToken}`);
+      if (res.status === 403) { await onAuthExpired(); return; }
       const messages = await res.json();
       
       const box = document.getElementById("chat-box");
@@ -497,6 +528,12 @@
             body: JSON.stringify(payload)
           });
           
+          if (res.status === 403 && /expired|invalid authentication/i.test(await res.clone().text())) {
+            await onAuthExpired();
+            alert("Your session had expired, so the upload was not sent. Please choose the file again.");
+            fileInput.value = "";
+            return;
+          }
           if (!res.ok) throw new Error(await res.text());
           const upInfo = await res.json();
 
@@ -562,11 +599,31 @@
         if (currentSessionId) payload.session_id = currentSessionId;
         if (activeSkill) payload.active_skill = activeSkill;
         
-        const res = await fetch("/api/chat_stream", {
+        const postChat = () => fetch("/api/chat_stream", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
           body: JSON.stringify(payload)
         });
+        let res = await postChat();
+
+        if (res.status === 403) {
+          const wasVault = isVault();
+          await refreshStandardToken();
+          if (wasVault) {
+            // A vault session can't be renewed silently: put the message back and ask for a fresh code.
+            box.removeChild(msgDiv);
+            const userBubbles = box.querySelectorAll(".user-msg");
+            if (userBubbles.length) userBubbles[userBubbles.length - 1].remove();
+            if (!box.children.length) showGreeting();
+            input.value = query;
+            expiryAlertOpen = true;
+            alert("🔒 Your vault session expired.\n\nYour message is back in the input box. Open your authenticator app and enter the current 6-digit code to unlock the vault again, then press Send.");
+            try { await unlockVault(true); } finally { expiryAlertOpen = false; }
+            return;
+          }
+          payload.token = jwtToken;      // standard session: renewed silently, retry once
+          res = await postChat();
+        }
 
         const reader = res.body.getReader();
         const decoder = new TextDecoder("utf-8");

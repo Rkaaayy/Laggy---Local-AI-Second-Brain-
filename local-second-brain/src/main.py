@@ -275,16 +275,23 @@ def chat_stream_endpoint(req: ChatRequest):
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e))
 
+def _verify_or_403(token: str) -> dict:
+    """Expired/invalid tokens must answer 403 (the UI then asks you to re-enter your code), never a 500."""
+    try:
+        return auth_mod.verify_token_and_permissions(token)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
 @app.get("/api/sessions")
 def get_sessions(token: str):
-    session_info = auth_mod.verify_token_and_permissions(token)
+    session_info = _verify_or_403(token)
     with sqlite3.connect(CHAT_DB_PATH) as conn:
         rows = conn.execute("SELECT id, title FROM sessions WHERE role = ? ORDER BY created_at DESC", (session_info["role"],)).fetchall()
     return [{"id": r[0], "title": r[1]} for r in rows]
 
 @app.get("/api/sessions/{session_id}")
 def get_session_chat(session_id: str, token: str):
-    session_info = auth_mod.verify_token_and_permissions(token)
+    session_info = _verify_or_403(token)
     with sqlite3.connect(CHAT_DB_PATH) as conn:
         rows = conn.execute("SELECT role, content, source, model_used, latency_sec FROM messages WHERE session_id = ? ORDER BY id ASC", (session_id,)).fetchall()
     return [{"role": r[0], "content": r[1], "source": r[2], "model_used": r[3], "latency_sec": r[4]} for r in rows]
@@ -295,7 +302,7 @@ def get_skills():
 
 @app.post("/api/upload")
 def upload_file(req: UploadRequest):
-    session = auth_mod.verify_token_and_permissions(req.token)
+    session = _verify_or_403(req.token)
     if req.clearance == "vault" and session["role"] != "vault_admin":
         raise HTTPException(status_code=403, detail="Need 2FA Vault Unlock to upload confidential files.")
     
