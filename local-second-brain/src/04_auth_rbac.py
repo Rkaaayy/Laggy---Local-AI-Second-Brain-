@@ -71,8 +71,10 @@ RBAC_POLICIES = {
             "search_knowledge_base",
             "manage_todo_tasks",
             "search_the_web",
-            "save_markdown_note",
-            "read_vault_record",
+            "save_file_to_disk",
+            "learn_new_skill",
+            "read_skill_details",
+            # execute_terminal_command is left out on purpose: it runs shell commands without confirmation.
         ],
     },
 }

@@ -299,10 +299,10 @@ To manage the secrets yourself, set the environment variables `LAGGY_JWT_SECRET`
 | `search_knowledge_base` | Queries Qdrant for personal files | standard, vault_admin |
 | `search_the_web` | Searches the web (and Reddit/X/Instagram when relevant) and reads top pages | standard, vault_admin |
 | `manage_todo_tasks` | Adds/lists tasks in a local SQLite DB | standard, vault_admin |
-| `save_file_to_disk` | Writes a `.txt`/`.md` file to `data/output_notes/` | see limitations |
-| `execute_terminal_command` | Runs a local shell command (15 s timeout, output capped) | see limitations |
-| `learn_new_skill` | Creates a `SKILL.md` in `data/skills/` | see limitations |
-| `read_skill_details` | Loads full skill instructions on demand | see limitations |
+| `save_file_to_disk` | Writes a `.txt`/`.md` file to `data/output_notes/` | vault_admin |
+| `execute_terminal_command` | Runs a local shell command (15 s timeout, output capped) | none (disabled by default, see limitations) |
+| `learn_new_skill` | Creates a `SKILL.md` in `data/skills/` | vault_admin |
+| `read_skill_details` | Loads full skill instructions on demand | vault_admin |
 
 ---
 
@@ -364,8 +364,7 @@ Windows (PowerShell) example: `$env:LAGGY_MODEL = "qwen2.5:14b"; python src/main
 - **No Reddit/X/Instagram results** — Reddit often blocks its public API for bots, and X/Instagram are only reachable through what search engines have indexed, so these sources can legitimately be empty.
 - **Slow web answers (10–15 s)** — they involve a routing call, a search, page downloads and an answer call. A smaller `LAGGY_MODEL` is faster.
 - **Answer quality** — a 7B local model is the weak link; use a larger `LAGGY_MODEL` if your hardware allows.
-- **RBAC allow-list gap** — `save_file_to_disk`, `execute_terminal_command`, `learn_new_skill` and `read_skill_details` are implemented, but their names are not yet listed in `RBAC_POLICIES` in `src/04_auth_rbac.py` (which currently lists `save_markdown_note` and `read_vault_record` instead), so calls to them are rejected for every role until the policy is updated.
-- **Terminal tool** — it runs commands without a confirmation prompt; only enable it where you trust the model and prompts.
+- **Terminal tool disabled by default** — `execute_terminal_command` is implemented but deliberately left out of `RBAC_POLICIES` in `src/04_auth_rbac.py`, so calls to it are rejected for every role. It runs commands without a confirmation prompt; to enable it, add its name to the `vault_admin` list, and only where you trust the model and prompts.
 - **Streaming** — greetings stream token by token; routed answers (files/web/actions) arrive as a single block.
 
 ---
